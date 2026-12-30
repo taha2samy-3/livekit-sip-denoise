@@ -1,0 +1,82 @@
+name: image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # weekly, to pick up a new LiveKit SIP release
+  workflow_dispatch:
+    inputs:
+      sip_version:
+        description: LiveKit SIP tag, for example v1.30.0 (empty means the latest)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      INPUT_VERSION: ${{ inputs.sip_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Pick the LiveKit SIP version
+        id: sip
+        run: |
+          latest=$(git ls-remote --tags --refs https://github.com/livekit/sip.git \
+            | awk -F/ '{print $NF}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          version=${INPUT_VERSION:-$latest}
+          [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "$IMAGE:$version-denoise"
+            echo "$IMAGE:$version-denoise-${GITHUB_SHA::7}"
+            if [ "$version" = "$latest" ]; then echo "$IMAGE:latest"; fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: test
+          build-args: SIP_VERSION=${{ steps.sip.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.sip.outputs.tags }}
+          build-args: SIP_VERSION=${{ steps.sip.outputs.version }}
+          cache-from: type=gha
+          provenance: mode=max
+          sbom: true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.sip.outputs.version }}-denoise
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.description=LiveKit SIP with background noise removal for self-hosted deployments

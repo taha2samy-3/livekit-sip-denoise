@@ -1,0 +1,19 @@
+livekit-sip-denoise
+
+A modified build of LiveKit SIP. Not affiliated with or endorsed by LiveKit, Inc.
+
+LiveKit SIP, Copyright LiveKit, Inc., Apache License 2.0
+  https://github.com/livekit/sip
+  Changed files are listed in patches/livekit-sip.patch.
+
+DPDFNet model, Copyright Ceva, Inc., Apache License 2.0
+  https://github.com/ceva-ip/DPDFNet
+
+ONNX Runtime, Copyright Microsoft Corporation, MIT License
+  https://github.com/microsoft/onnxruntime
+
+onnxruntime_go, Copyright Nathan Otterness, MIT License
+  https://github.com/yalue/onnxruntime_go
+
+denoise/testdata/speech_8k.wav is an 8 kHz excerpt of LibriSpeech utterance 1272-128104-0000,
+CC BY 4.0, https://www.openslr.org/12

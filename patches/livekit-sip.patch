@@ -1,0 +1,62 @@
+diff --git a/pkg/service/service.go b/pkg/service/service.go
+index 59a88ef..b82eeb2 100644
+--- a/pkg/service/service.go
++++ b/pkg/service/service.go
+@@ -39,6 +39,7 @@ import (
+ 	"github.com/livekit/sip/pkg/stats"
+ 
+ 	"github.com/livekit/sip/pkg/config"
++	"github.com/livekit/sip/pkg/denoise"
+ 	"github.com/livekit/sip/pkg/sip"
+ 	"github.com/livekit/sip/version"
+ )
+@@ -63,6 +64,7 @@ type Service struct {
+ 	sipServiceActiveCalls sipServiceActiveCallsFunc
+ 
+ 	mon      *stats.Monitor
++	denoise  *denoise.Filter
+ 	shutdown core.Fuse
+ 	killed   atomic.Bool
+ }
+@@ -82,7 +84,8 @@ func NewService(
+ 		sipServiceStop:        sipServiceStop,
+ 		sipServiceActiveCalls: sipServiceActiveCalls,
+ 
+-		mon: mon,
++		mon:     mon,
++		denoise: denoise.Start(log),
+ 	}
+ 	if conf.PrometheusPort > 0 {
+ 		s.promServer = &http.Server{
+@@ -219,8 +222,8 @@ func (s *Service) DispatchCall(ctx context.Context, info *sip.CallInfo) sip.Call
+ 	return DispatchCall(ctx, s.psrpcClient, s.log, info)
+ }
+ 
+-func (s *Service) GetMediaProcessor(_ []livekit.SIPFeature, _ map[string]string, _ string, _ sip.MediaProcessorOpts) msdk.PCM16Processor {
+-	return nil
++func (s *Service) GetMediaProcessor(_ []livekit.SIPFeature, _ map[string]string, callID string, _ sip.MediaProcessorOpts) msdk.PCM16Processor {
++	return s.denoise.Processor(callID, s.log)
+ }
+ 
+ func (s *Service) Health() stats.HealthStatus {
+diff --git a/pkg/sip/room.go b/pkg/sip/room.go
+index 9a568c3..e581aa8 100644
+--- a/pkg/sip/room.go
++++ b/pkg/sip/room.go
+@@ -40,6 +40,7 @@ import (
+ 	lksdk "github.com/livekit/server-sdk-go/v2"
+ 
+ 	"github.com/livekit/sip/pkg/config"
++	"github.com/livekit/sip/pkg/denoise"
+ )
+ 
+ // errRoomClosed is returned when the room handle is gone, which happens once the
+@@ -293,7 +294,7 @@ func NewRoom(log logger.Logger, st *RoomStats) *Room {
+ 	r.inboundDTMF = inboundDTMFWriter{send: r.SendData}
+ 
+ 	var err error
+-	r.mix, err = mixer.NewMixer(r.outboundAudio, rtp.DefFrameDur, 1, mixer.WithStats(&st.Mixer), mixer.WithOutputChannel())
++	r.mix, err = mixer.NewMixer(r.outboundAudio, rtp.DefFrameDur, 1, mixer.WithStats(&st.Mixer), mixer.WithOutputChannel(), mixer.WithInputBufferFrames(denoise.MixerInputFrames()))
+ 	if err != nil {
+ 		panic(err)
+ 	}
