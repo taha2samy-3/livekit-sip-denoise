@@ -5,46 +5,79 @@
 package denoise
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"strconv"
+	"time"
 )
 
-// DefaultModelPath is where the container image keeps the model.
-const DefaultModelPath = "/usr/share/livekit-sip/dpdfnet2_8khz.onnx"
+const (
+	// DefaultModelPath is where the container image keeps the model.
+	DefaultModelPath = "/usr/share/livekit-sip/dpdfnet2_8khz.onnx"
+
+	defaultMaxLoad = 80 // percent of real time
+	defaultPause   = 10 * time.Second
+)
 
 // Config is read from the environment, so the upstream config file stays unchanged.
+// The README explains each variable.
 type Config struct {
 	Enabled bool
+	// PerNumber filters only calls whose trunk or dispatch rule has krisp_enabled set.
+	PerNumber bool
+	// MaxCalls caps how many callers are filtered at once. Zero means no cap.
+	MaxCalls int
+	// Dereverb takes room reverb out before the noise model runs.
+	Dereverb bool
 	// AttnLimitDB caps how far noise is lowered. Zero means no cap.
 	AttnLimitDB float64
-	// Dereverb takes room reverb out before the noise model runs.
-	Dereverb    bool
+	// MaxLoad is the share of real time, in percent, the filter may use before it pauses.
+	MaxLoad float64
+	// Pause is how long an overloaded filter stays out of the call.
+	Pause       time.Duration
 	ModelPath   string
 	LibraryPath string
 }
 
-// ConfigFromEnv reads SIP_DENOISE, SIP_DEREVERB, SIP_DENOISE_ATTN_LIMIT_DB, SIP_DENOISE_MODEL
-// and SIP_DENOISE_ONNXRUNTIME.
-func ConfigFromEnv() Config {
+// ConfigFromEnv reads the SIP_DENOISE* and SIP_DEREVERB variables. A value that is not valid is
+// returned as an error, and its default is used.
+func ConfigFromEnv() (Config, []error) {
 	c := Config{
 		Enabled:     true,
+		MaxLoad:     defaultMaxLoad,
+		Pause:       defaultPause,
 		ModelPath:   DefaultModelPath,
 		LibraryPath: os.Getenv("SIP_DENOISE_ONNXRUNTIME"),
 	}
-	if v, err := strconv.ParseBool(os.Getenv("SIP_DENOISE")); err == nil {
-		c.Enabled = v
-	}
-	if v, err := strconv.ParseBool(os.Getenv("SIP_DEREVERB")); err == nil {
-		c.Dereverb = v
-	}
-	if v, err := strconv.ParseFloat(os.Getenv("SIP_DENOISE_ATTN_LIMIT_DB"), 64); err == nil && v > 0 && !math.IsInf(v, 0) {
-		c.AttnLimitDB = v
-	}
+	var errs []error
+	env(&errs, "SIP_DENOISE", &c.Enabled, strconv.ParseBool, nil)
+	env(&errs, "SIP_DENOISE_PER_NUMBER", &c.PerNumber, strconv.ParseBool, nil)
+	env(&errs, "SIP_DENOISE_MAX_CALLS", &c.MaxCalls, strconv.Atoi, func(n int) bool { return n >= 0 })
+	env(&errs, "SIP_DEREVERB", &c.Dereverb, strconv.ParseBool, nil)
+	env(&errs, "SIP_DENOISE_ATTN_LIMIT_DB", &c.AttnLimitDB, parseFloat, func(v float64) bool { return v >= 0 && !math.IsInf(v, 0) })
+	env(&errs, "SIP_DENOISE_MAX_LOAD", &c.MaxLoad, parseFloat, func(v float64) bool { return v >= 10 && v <= 100 })
+	env(&errs, "SIP_DENOISE_PAUSE", &c.Pause, time.ParseDuration, func(d time.Duration) bool { return d >= time.Second })
 	if v := os.Getenv("SIP_DENOISE_MODEL"); v != "" {
 		c.ModelPath = v
 	}
-	return c
+	return c, errs
+}
+
+func parseFloat(s string) (float64, error) { return strconv.ParseFloat(s, 64) }
+
+// env sets dst from the variable name when it holds a valid value.
+func env[T any](errs *[]error, name string, dst *T, parse func(string) (T, error), valid func(T) bool) {
+	s := os.Getenv(name)
+	if s == "" {
+		return
+	}
+	v, err := parse(s)
+	if err != nil || (valid != nil && !valid(v)) {
+		*errs = append(*errs, fmt.Errorf("%s=%q is not valid, using %v", name, s, *dst))
+		return
+	}
+	*dst = v
 }
 
 // MixerInputFrames is the size of the room-to-phone buffer in 20 ms frames, from

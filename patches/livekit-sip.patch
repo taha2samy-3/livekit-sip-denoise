@@ -34,8 +34,8 @@ index 59a88ef..b82eeb2 100644
  
 -func (s *Service) GetMediaProcessor(_ []livekit.SIPFeature, _ map[string]string, _ string, _ sip.MediaProcessorOpts) msdk.PCM16Processor {
 -	return nil
-+func (s *Service) GetMediaProcessor(_ []livekit.SIPFeature, _ map[string]string, callID string, _ sip.MediaProcessorOpts) msdk.PCM16Processor {
-+	return s.denoise.Processor(callID, s.log)
++func (s *Service) GetMediaProcessor(features []livekit.SIPFeature, _ map[string]string, callID string, _ sip.MediaProcessorOpts) msdk.PCM16Processor {
++	return s.denoise.Processor(features, callID, s.log)
  }
  
  func (s *Service) Health() stats.HealthStatus {

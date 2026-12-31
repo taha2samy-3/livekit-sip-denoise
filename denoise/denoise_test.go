@@ -97,7 +97,7 @@ func run(t testing.TB, s *stream, x []float32, bypass bool) []float32 {
 
 func testFilter(t testing.TB) *Filter {
 	t.Helper()
-	cfg := ConfigFromEnv()
+	cfg, _ := ConfigFromEnv()
 	if _, err := os.Stat(cfg.ModelPath); err != nil {
 		t.Skip("no model: set SIP_DENOISE_MODEL and SIP_DENOISE_ONNXRUNTIME")
 	}
@@ -179,7 +179,7 @@ func TestWriterKeepsFrameSizes(t *testing.T) {
 	f := testFilter(t)
 	for _, tc := range []struct{ rate, frame int }{{48000, 960}, {48000, 480}, {16000, 320}, {8000, 160}, {48000, 700}} {
 		s := &sink{rate: tc.rate, sizes: map[int]int{}}
-		w := f.Processor("test", logger.GetLogger())(s)
+		w := f.Processor(nil, "test", logger.GetLogger())(s)
 		for range 50 {
 			if err := w.WriteSample(make(msdk.PCM16Sample, tc.frame)); err != nil {
 				t.Fatal(err)
@@ -197,14 +197,15 @@ func TestWriterKeepsFrameSizes(t *testing.T) {
 
 func TestOffByEnv(t *testing.T) {
 	t.Setenv("SIP_DENOISE", "false")
-	f, err := New(ConfigFromEnv())
-	if err != nil || f != nil || f.Processor("x", logger.GetLogger()) != nil {
+	cfg, _ := ConfigFromEnv()
+	f, err := New(cfg)
+	if err != nil || f != nil || f.Processor(nil, "x", logger.GetLogger()) != nil {
 		t.Fatal("the filter must do nothing when it is off")
 	}
 }
 
 func TestOverloadPausesAndResumes(t *testing.T) {
-	var g loadGuard
+	g := loadGuard{limit: 8 * time.Millisecond, pause: 3 * time.Second}
 	started := false
 	for range 400 {
 		started = started || g.add(3*hopDur)
@@ -216,7 +217,7 @@ func TestOverloadPausesAndResumes(t *testing.T) {
 	for g.skip() {
 		n++
 	}
-	if want := int(overloadPause / hopDur); n != want {
+	if want := 300; n != want {
 		t.Errorf("paused for %d hops, want %d", n, want)
 	}
 	if g.add(time.Millisecond) {

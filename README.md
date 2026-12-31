@@ -29,15 +29,103 @@ services:
 
 The log says `noise filter is on` at start, and `noise filter closed` with timings after each call.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `SIP_DENOISE` | `true` | `false` turns the filter off |
-| `SIP_DEREVERB` | `false` | `true` also removes room reverb, for callers in empty rooms or on speakerphone |
-| `SIP_DENOISE_ATTN_LIMIT_DB` | none | Lowers noise by at most this many dB. Try `15` if voices sound processed |
-| `SIP_MIXER_INPUT_FRAMES` | `5` | Room-to-phone buffer in 20 ms frames. `15` helps when a caller's network is unstable and adds about 100 ms of delay |
+If the model cannot load, calls continue without the filter.
 
-If the model cannot load, calls continue without the filter. If the CPU cannot keep up, the filter
-pauses for 10 seconds instead of delaying the call.
+## Settings
+
+All settings are environment variables. None is required. They are read at start, so a change needs
+a restart, and a restart ends active calls. A value that is not valid is ignored: the log says
+`noise filter setting ignored` and the default is used.
+
+| Variable | Default | What it does |
+|---|---|---|
+| [`SIP_DENOISE`](#sip_denoise) | `true` | Turns noise removal on or off |
+| [`SIP_DENOISE_PER_NUMBER`](#sip_denoise_per_number) | `false` | Filters only the numbers you choose |
+| [`SIP_DENOISE_MAX_CALLS`](#sip_denoise_max_calls) | `0` (no cap) | How many callers are filtered at once |
+| [`SIP_DEREVERB`](#sip_dereverb) | `false` | Also removes room reverb |
+| [`SIP_DENOISE_ATTN_LIMIT_DB`](#sip_denoise_attn_limit_db) | `0` (no cap) | The most the noise is lowered, in dB |
+| [`SIP_DENOISE_MAX_LOAD`](#sip_denoise_max_load-and-sip_denoise_pause) | `80` | How busy the filter may get before it pauses, in percent |
+| [`SIP_DENOISE_PAUSE`](#sip_denoise_max_load-and-sip_denoise_pause) | `10s` | How long that pause lasts |
+| [`SIP_MIXER_INPUT_FRAMES`](#sip_mixer_input_frames) | `5` | Size of the buffer for audio going to the phone |
+
+Example for a small server with callers on poor networks:
+
+```yaml
+    environment:
+      SIP_DENOISE_MAX_CALLS: "1"
+      SIP_DEREVERB: "true"
+      SIP_MIXER_INPUT_FRAMES: "15"
+```
+
+### `SIP_DENOISE`
+
+`true` filters calls. `false` turns off noise and reverb removal, and the model is not loaded.
+`SIP_MIXER_INPUT_FRAMES` keeps working.
+
+### `SIP_DENOISE_PER_NUMBER`
+
+`false` filters every call. `true` filters only calls that have LiveKit's `krisp_enabled` field set
+to `true`. This build does not use Krisp; it reuses the field as a switch. Set it on:
+
+- the inbound trunk, for all calls to its numbers
+- the dispatch rule, for calls that match it
+- the `CreateSIPParticipant` request, for one outbound call
+
+After this variable is on, you change the field in LiveKit without a restart. It applies to the next
+call.
+
+### `SIP_DENOISE_MAX_CALLS`
+
+Each filtered caller costs CPU: about a third of a core on a small cloud server. With a cap, callers
+above it are connected without the filter, for their whole call. Without a cap, too many callers
+overload the CPU, and the filter pauses for all of them.
+
+It counts callers, not rooms: two phones in one room are two. To choose a value, make one call, read
+`avgHopMs` in the log line `noise filter closed`, and allow about `8 / avgHopMs` callers per core.
+For example, 3.4 ms gives 2 per core with nothing to spare, so 1 is the safe value on a one-core
+server.
+
+### `SIP_DEREVERB`
+
+`true` helps callers in empty rooms, bathrooms or on speakerphone. It adds almost no CPU and no
+delay. It slightly lowers quality for callers without reverb, so it is off by default. See
+[Room reverb](#room-reverb) for measurements. It needs `SIP_DENOISE`.
+
+### `SIP_DENOISE_ATTN_LIMIT_DB`
+
+By default noise is removed as far as the model can. If voices sound muffled or processed, set a
+limit: `15` keeps a little background noise and sounds more natural. A lower number keeps more noise.
+It limits reverb removal as well.
+
+### `SIP_DENOISE_MAX_LOAD` and `SIP_DENOISE_PAUSE`
+
+The filter has 10 ms to clean each 10 ms of audio. When a call's average goes above `MAX_LOAD`
+percent of that, the filter leaves that call for `PAUSE`, then tries again. The call goes on with its
+noise instead of late audio.
+
+- `SIP_DENOISE_MAX_LOAD`: `10` to `100`. Lower it if other programs on the server need the CPU.
+- `SIP_DENOISE_PAUSE`: `1s` or more, such as `30s` or `1m`. Raise it if the noise keeps going and
+  coming back.
+
+If you see `noise filter paused` in the log, set `SIP_DENOISE_MAX_CALLS` first.
+
+### `SIP_MIXER_INPUT_FRAMES`
+
+This is not part of the filter. It is the buffer for audio going from the room to the phone, which
+LiveKit SIP fixes at 5 frames. One frame is 20 ms. Playback starts when the buffer is just over half
+full.
+
+| Value | Buffer | Playback starts after | Use it when |
+|---|---|---|---|
+| `5` | 100 ms | 60 ms | Networks are good |
+| `15` | 300 ms | 160 ms | The phone hears choppy audio because someone in the room has an unstable network |
+
+A larger buffer means less choppy audio and more delay. Values above 100 are ignored.
+
+### Already in LiveKit SIP
+
+Set these in `config.yaml`, not here: `codecs`, `enable_jitter_buffer`, `media_timeout`,
+`max_active_calls`, `max_cpu_utilization`, `audio_dtmf`.
 
 ## Which filter, and why
 
@@ -80,7 +168,7 @@ bathroom sound like a studio. Moving closer to the microphone still helps more.
 
 - It adds about 55 ms of delay.
 - It costs a noticeable share of a CPU core per caller. Check `avgHopMs` in the log: 1 ms means 10%
-  of a core.
+  of a core. `SIP_DENOISE_MAX_CALLS` keeps it in bounds.
 - The output is phone bandwidth (up to 4 kHz). For G.722 wideband calls, that is a loss: turn the
   filter off.
 - It is built for noise. Other people speaking near the phone are lowered only partly.
