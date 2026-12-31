@@ -1,7 +1,8 @@
-// Package denoise removes background noise from phone audio with DPDFNet.
+// Package denoise removes background noise from phone audio.
 //
-// The model runs at 8 kHz, the bandwidth of a G.711 call. Each caller gets its own state;
-// the loaded model is shared.
+// It has two models: RNNoise, which is small and cheap, and DPDFNet, which is large and cleaner.
+// Audio is handled at 8 kHz, the bandwidth of a G.711 call. Each caller gets its own state; the
+// loaded large model is shared.
 package denoise
 
 import (
@@ -13,28 +14,43 @@ import (
 )
 
 const (
-	// DefaultModelPath is where the container image keeps the model.
+	// DefaultModelPath is where the container image keeps the large model.
 	DefaultModelPath = "/usr/share/livekit-sip/dpdfnet2_8khz.onnx"
 
 	defaultMaxLoad = 80 // percent of real time
 	defaultPause   = 10 * time.Second
 )
 
+// Mode says how much CPU the filter may spend on quality.
+type Mode string
+
+const (
+	ModeLight    Mode = "light"    // small model only
+	ModeBalanced Mode = "balanced" // large model while the caller speaks, small model otherwise
+	ModeFull     Mode = "full"     // large model all the time
+)
+
+func parseMode(s string) (Mode, error) { return Mode(s), nil }
+
+func (m Mode) valid() bool { return m == ModeLight || m == ModeBalanced || m == ModeFull }
+
 // Config is read from the environment, so the upstream config file stays unchanged.
 // The README explains each variable.
 type Config struct {
 	Enabled bool
+	Mode    Mode
 	// PerNumber filters only calls whose trunk or dispatch rule has krisp_enabled set.
 	PerNumber bool
-	// MaxCalls caps how many callers are filtered at once. Zero means no cap.
+	// MaxCalls caps how many callers use the large model at once; the others get the small one.
+	// Zero means no cap.
 	MaxCalls int
-	// Dereverb takes room reverb out before the noise model runs.
+	// Dereverb takes room reverb out before the noise models run.
 	Dereverb bool
 	// AttnLimitDB caps how far noise is lowered. Zero means no cap.
 	AttnLimitDB float64
-	// MaxLoad is the share of real time, in percent, the filter may use before it pauses.
+	// MaxLoad is the share of real time, in percent, the large model may use before it pauses.
 	MaxLoad float64
-	// Pause is how long an overloaded filter stays out of the call.
+	// Pause is how long the small model takes over after that.
 	Pause       time.Duration
 	ModelPath   string
 	LibraryPath string
@@ -45,6 +61,7 @@ type Config struct {
 func ConfigFromEnv() (Config, []error) {
 	c := Config{
 		Enabled:     true,
+		Mode:        ModeLight,
 		MaxLoad:     defaultMaxLoad,
 		Pause:       defaultPause,
 		ModelPath:   DefaultModelPath,
@@ -52,6 +69,7 @@ func ConfigFromEnv() (Config, []error) {
 	}
 	var errs []error
 	env(&errs, "SIP_DENOISE", &c.Enabled, strconv.ParseBool, nil)
+	env(&errs, "SIP_DENOISE_MODE", &c.Mode, parseMode, Mode.valid)
 	env(&errs, "SIP_DENOISE_PER_NUMBER", &c.PerNumber, strconv.ParseBool, nil)
 	env(&errs, "SIP_DENOISE_MAX_CALLS", &c.MaxCalls, strconv.Atoi, func(n int) bool { return n >= 0 })
 	env(&errs, "SIP_DEREVERB", &c.Dereverb, strconv.ParseBool, nil)

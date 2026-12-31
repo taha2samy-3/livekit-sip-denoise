@@ -1,6 +1,23 @@
 # livekit/sip at SIP_VERSION with the noise filter from this repository.
 ARG GOVERSION=1.26
 
+# RNNoise with its small model, linked into the binary.
+FROM golang:${GOVERSION} AS rnnoise
+ARG RNNOISE_REVISION=70f1d256acd4b34a572f999a05c87bf00b67730d
+RUN apt-get update && apt-get install -y --no-install-recommends autoconf automake libtool
+WORKDIR /rnnoise
+RUN set -eu; \
+    git init -q; git fetch -q --depth 1 https://github.com/xiph/rnnoise.git "$RNNOISE_REVISION"; git checkout -q FETCH_HEAD; \
+    model=$(cat model_version); \
+    curl -fsSL -o model.tgz "https://media.xiph.org/rnnoise/models/rnnoise_data-$model.tar.gz"; \
+    echo "$model  model.tgz" | sha256sum -c -; \
+    tar xzf model.tgz src; rm model.tgz; \
+    mv src/rnnoise_data_little.c src/rnnoise_data.c; mv src/rnnoise_data_little.h src/rnnoise_data.h; \
+    autoreconf -isf; \
+    rtcd=; if [ "$(uname -m)" = x86_64 ]; then rtcd=--enable-x86-rtcd; fi; \
+    ./configure --disable-shared --disable-doc --disable-examples $rtcd CFLAGS=-O3; \
+    make -j"$(nproc)"; make install
+
 FROM golang:${GOVERSION} AS source
 ARG SIP_VERSION
 ARG ONNXRUNTIME_GO_VERSION=v1.38.1
@@ -12,6 +29,8 @@ RUN test -n "$SIP_VERSION" && \
 COPY patches/ /patches/
 RUN git apply --verbose /patches/*.patch && \
     go get github.com/yalue/onnxruntime_go@${ONNXRUNTIME_GO_VERSION}
+COPY --from=rnnoise /usr/local/lib/librnnoise.a /usr/local/lib/
+COPY --from=rnnoise /usr/local/include/rnnoise.h /usr/local/include/
 COPY denoise/ pkg/denoise/
 
 # ONNX Runtime and the model, pinned by checksum.
@@ -53,6 +72,7 @@ COPY --from=build /livekit-sip /bin/
 COPY --from=assets /assets/libonnxruntime.so /usr/lib/livekit-sip/
 COPY --from=assets /assets/dpdfnet2_8khz.onnx /usr/share/livekit-sip/
 COPY --from=assets /assets/licenses/ /usr/share/doc/livekit-sip/
+COPY --from=rnnoise /rnnoise/COPYING /usr/share/doc/livekit-sip/rnnoise.txt
 COPY LICENSE NOTICE patches/livekit-sip.patch /usr/share/doc/livekit-sip/
 ENV SIP_DENOISE_ONNXRUNTIME=/usr/lib/livekit-sip/libonnxruntime.so
 WORKDIR /sip

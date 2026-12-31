@@ -9,13 +9,13 @@ import (
 )
 
 func TestConfigDefaults(t *testing.T) {
-	for _, k := range []string{"SIP_DENOISE", "SIP_DENOISE_PER_NUMBER", "SIP_DENOISE_MAX_CALLS", "SIP_DEREVERB",
+	for _, k := range []string{"SIP_DENOISE", "SIP_DENOISE_MODE", "SIP_DENOISE_PER_NUMBER", "SIP_DENOISE_MAX_CALLS", "SIP_DEREVERB",
 		"SIP_DENOISE_ATTN_LIMIT_DB", "SIP_DENOISE_MAX_LOAD", "SIP_DENOISE_PAUSE"} {
 		t.Setenv(k, "")
 	}
 	c, errs := ConfigFromEnv()
 	c.ModelPath, c.LibraryPath = "", ""
-	if want := (Config{Enabled: true, MaxLoad: 80, Pause: 10 * time.Second}); c != want || len(errs) != 0 {
+	if want := (Config{Enabled: true, Mode: ModeLight, MaxLoad: 80, Pause: 10 * time.Second}); c != want || len(errs) != 0 {
 		t.Fatalf("got %+v %v, want %+v", c, errs, want)
 	}
 }
@@ -29,6 +29,8 @@ func TestConfigValues(t *testing.T) {
 	}{
 		{"SIP_DENOISE", "false", true, func(c Config) any { return c.Enabled }, false},
 		{"SIP_DENOISE", "maybe", false, func(c Config) any { return c.Enabled }, true},
+		{"SIP_DENOISE_MODE", "balanced", true, func(c Config) any { return c.Mode }, ModeBalanced},
+		{"SIP_DENOISE_MODE", "best", false, func(c Config) any { return c.Mode }, ModeLight},
 		{"SIP_DENOISE_PER_NUMBER", "true", true, func(c Config) any { return c.PerNumber }, true},
 		{"SIP_DENOISE_MAX_CALLS", "2", true, func(c Config) any { return c.MaxCalls }, 2},
 		{"SIP_DENOISE_MAX_CALLS", "-1", false, func(c Config) any { return c.MaxCalls }, 0},
@@ -63,11 +65,10 @@ func TestPerNumber(t *testing.T) {
 func TestMaxCalls(t *testing.T) {
 	f := testFilter(t)
 	f.cfg.MaxCalls = 1
-	open := func() (filtered bool, closeCall func()) {
+	open := func() (large bool, closeCall func()) {
 		s := &sink{rate: 8000, sizes: map[int]int{}}
 		w := f.Processor(nil, "x", logger.GetLogger())(s)
-		_, filtered = w.(*writer)
-		return filtered, func() { _, _ = w.Close(), w.Close() }
+		return w.(*writer).c.large != nil, func() { _, _ = w.Close(), w.Close() }
 	}
 	first, closeFirst := open()
 	second, closeSecond := open()
@@ -77,6 +78,6 @@ func TestMaxCalls(t *testing.T) {
 	fourth, closeFourth := open()
 	closeFourth()
 	if !first || second || third || !fourth || f.active.Load() != 0 {
-		t.Errorf("filtered: %v %v %v %v, still counted: %d", first, second, third, fourth, f.active.Load())
+		t.Errorf("large model used: %v %v %v %v, still counted: %d", first, second, third, fourth, f.active.Load())
 	}
 }

@@ -9,6 +9,11 @@ LiveKit SIP, Copyright LiveKit, Inc., Apache License 2.0
 DPDFNet model, Copyright Ceva, Inc., Apache License 2.0
   https://github.com/ceva-ip/DPDFNet
 
+RNNoise and its model, Copyright Jean-Marc Valin, Mozilla, Xiph.Org Foundation and contributors,
+BSD 3-Clause License
+  https://github.com/xiph/rnnoise
+  The full license text is in the image, in /usr/share/doc/livekit-sip/rnnoise.txt
+
 ONNX Runtime, Copyright Microsoft Corporation, MIT License
   https://github.com/microsoft/onnxruntime
 

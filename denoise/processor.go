@@ -17,40 +17,46 @@ const hopDur = 10 * time.Millisecond
 // Filter hands out one cleaner per call. A nil Filter is valid and does nothing.
 type Filter struct {
 	cfg    Config
-	model  *Model
-	active atomic.Int64 // callers being filtered now
+	model  *Model       // the large model, nil in light mode
+	active atomic.Int64 // callers using the large model now
 }
 
-// New loads the model. It returns nil without an error when the filter is turned off.
+// New returns nil without an error when the filter is turned off. When the large model cannot
+// load it returns the error together with a filter that works in light mode.
 func New(cfg Config) (*Filter, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
+	f := &Filter{cfg: cfg}
+	if cfg.Mode == ModeLight {
+		return f, nil
+	}
 	m, err := Load(cfg.ModelPath, cfg.LibraryPath)
 	if err != nil {
-		return nil, err
+		f.cfg.Mode = ModeLight
+		return f, err
 	}
-	return &Filter{cfg: cfg, model: m}, nil
+	f.model = m
+	return f, nil
 }
 
-// Start is New for service start-up: a filter that cannot load is logged, and calls go on
-// without it.
+// Start is New for service start-up, with the settings from the environment.
 func Start(log logger.Logger) *Filter {
 	cfg, errs := ConfigFromEnv()
 	for _, err := range errs {
 		log.Warnw("noise filter setting ignored", err)
 	}
 	f, err := New(cfg)
-	switch {
-	case err != nil:
-		log.Errorw("noise filter is off: it could not be loaded", err)
-	case f == nil:
-		log.Infow("noise filter is off")
-	default:
-		log.Infow("noise filter is on", "model", cfg.ModelPath, "perNumber", cfg.PerNumber,
-			"maxCalls", cfg.MaxCalls, "dereverb", cfg.Dereverb, "attnLimitDB", cfg.AttnLimitDB,
-			"maxLoad", cfg.MaxLoad, "pause", cfg.Pause)
+	if err != nil {
+		log.Errorw("noise filter: the large model could not be loaded, using light mode", err, "mode", cfg.Mode)
 	}
+	if f == nil {
+		log.Infow("noise filter is off")
+		return nil
+	}
+	cfg = f.cfg
+	log.Infow("noise filter is on", "mode", cfg.Mode, "perNumber", cfg.PerNumber, "maxCalls", cfg.MaxCalls,
+		"dereverb", cfg.Dereverb, "attnLimitDB", cfg.AttnLimitDB, "maxLoad", cfg.MaxLoad, "pause", cfg.Pause)
 	return f
 }
 
@@ -61,14 +67,8 @@ func (f *Filter) Processor(features []livekit.SIPFeature, callID string, log log
 		return nil
 	}
 	return func(w msdk.PCM16Writer) msdk.PCM16Writer {
-		if !f.acquire() {
-			log.Infow("noise filter is off for this call: SIP_DENOISE_MAX_CALLS reached",
-				"callID", callID, "maxCalls", f.cfg.MaxCalls)
-			return w
-		}
 		out, err := f.newWriter(w, log.WithValues("callID", callID))
 		if err != nil {
-			f.release()
 			log.Errorw("noise filter is off for this call", err, "callID", callID)
 			return w
 		}
@@ -76,7 +76,7 @@ func (f *Filter) Processor(features []livekit.SIPFeature, callID string, log log
 	}
 }
 
-// acquire takes one of the MaxCalls places.
+// acquire takes one of the MaxCalls places for the large model.
 func (f *Filter) acquire() bool {
 	if n := f.active.Add(1); f.cfg.MaxCalls > 0 && n > int64(f.cfg.MaxCalls) {
 		f.active.Add(-1)
@@ -87,28 +87,52 @@ func (f *Filter) acquire() bool {
 
 func (f *Filter) release() { f.active.Add(-1) }
 
+func (f *Filter) newCleaner(log logger.Logger) (*cleaner, error) {
+	small, err := newLight(f.cfg.AttnLimitDB)
+	if err != nil {
+		return nil, err
+	}
+	c := &cleaner{mode: ModeLight, small: small}
+	if f.cfg.Dereverb {
+		c.rev = newReverbStage()
+	}
+	if f.model == nil {
+		return c, nil
+	}
+	if !f.acquire() {
+		log.Infow("noise filter uses light mode for this call: SIP_DENOISE_MAX_CALLS reached",
+			"maxCalls", f.cfg.MaxCalls)
+		return c, nil
+	}
+	net, err := f.model.newNetwork()
+	if err != nil {
+		f.release()
+		log.Errorw("noise filter uses light mode for this call", err)
+		return c, nil
+	}
+	c.mode = f.cfg.Mode
+	c.large = newStream(net, f.cfg.AttnLimitDB)
+	c.wait = newDelayLine(largeDelay - lightDelay)
+	c.load = loadGuard{
+		limit: time.Duration(f.cfg.MaxLoad / 100 * float64(hopDur)),
+		pause: f.cfg.Pause,
+	}
+	return c, nil
+}
+
 func (f *Filter) newWriter(w msdk.PCM16Writer, log logger.Logger) (*writer, error) {
 	rate := w.SampleRate()
 	if rate < modelRate || rate%modelRate != 0 {
 		return nil, fmt.Errorf("sample rate %d is not a multiple of %d", rate, modelRate)
 	}
-	net, err := f.model.newNetwork()
+	c, err := f.newCleaner(log)
 	if err != nil {
 		return nil, err
 	}
 	factor := rate / modelRate
-	s := newStream(net, f.cfg.AttnLimitDB)
-	if f.cfg.Dereverb {
-		s.rev = newDereverb()
-	}
 	return &writer{
-		w: w, log: log, net: net, block: hopLen * factor, done: f.release,
-		load: loadGuard{
-			limit: time.Duration(f.cfg.MaxLoad / 100 * float64(hopDur)),
-			pause: f.cfg.Pause,
-		},
-		s: s, down: newDecimator(factor), up: newInterpolator(factor),
-		wide: make([]float32, hopLen*factor),
+		w: w, log: log, f: f, c: c, block: hopLen * factor,
+		down: newDecimator(factor), up: newInterpolator(factor), wide: make([]float32, hopLen*factor),
 	}, nil
 }
 
@@ -116,22 +140,18 @@ func (f *Filter) newWriter(w msdk.PCM16Writer, log logger.Logger) (*writer, erro
 type writer struct {
 	w     msdk.PCM16Writer
 	log   logger.Logger
-	block int    // samples in one hop at the outer rate
-	done  func() // gives the place back
+	f     *Filter
+	block int // samples in one hop at the outer rate
 
 	mu     sync.Mutex
 	closed bool
-	net    *network
-	s      *stream
+	c      *cleaner
 	down   *decimator
 	up     *interpolator
 	in     []int16
 	out    []int16
 	wide   []float32
 	narrow [hopLen]float32
-	load   loadGuard
-	hops   uint64
-	failed atomic.Bool
 }
 
 func (d *writer) String() string {
@@ -167,17 +187,13 @@ func (d *writer) hop(in []int16) {
 		d.wide[i] = float32(v) / 32768
 	}
 	d.down.process(d.narrow[:], d.wide)
-	bypass := d.failed.Load() || d.load.skip()
-	start := time.Now()
-	err := d.s.hop(d.narrow[:], d.narrow[:], bypass)
+	paused, err := d.c.hop(d.narrow[:])
 	if err != nil {
-		d.failed.Store(true)
-		d.log.Errorw("noise filter failed, the call goes on without it", err)
+		d.log.Errorw("noise filter: the large model failed, using light mode", err)
 	}
-	if !bypass && d.load.add(time.Since(start)) {
-		d.log.Warnw("noise filter paused: the CPU cannot keep up", nil, "pause", d.load.pause)
+	if paused {
+		d.log.Warnw("noise filter paused the large model: the CPU cannot keep up", nil, "pause", d.f.cfg.Pause)
 	}
-	d.hops++
 	d.up.process(d.wide, d.narrow[:])
 	for _, v := range d.wide {
 		d.out = append(d.out, toInt16(v))
@@ -191,10 +207,14 @@ func (d *writer) Close() error {
 		return nil
 	}
 	d.closed = true
-	d.net.release()
-	d.done()
-	d.log.Infow("noise filter closed", "seconds", float64(d.hops)*hopDur.Seconds(),
-		"avgHopMs", float64(d.load.avg)/float64(time.Millisecond), "pauses", d.load.pauses)
+	d.c.release()
+	kv := []any{"mode", d.c.mode, "seconds", float64(d.c.hops) * hopDur.Seconds()}
+	if d.c.large != nil {
+		d.f.release()
+		kv = append(kv, "largeModelPercent", 100*d.c.largeHops/max(d.c.hops, 1),
+			"avgHopMs", float64(d.c.load.avg)/float64(time.Millisecond), "pauses", d.c.load.pauses)
+	}
+	d.log.Infow("noise filter closed", kv...)
 	d.mu.Unlock()
 	return d.w.Close()
 }
@@ -211,34 +231,4 @@ func toInt16(v float32) int16 {
 	default:
 		return int16(v - 0.5)
 	}
-}
-
-// loadGuard pauses the filter when a hop takes about as long as the audio it covers.
-// Noisy audio is better than late audio.
-type loadGuard struct {
-	limit  time.Duration // longest acceptable average hop
-	pause  time.Duration
-	avg    time.Duration
-	left   int // hops left in the current pause
-	pauses int
-}
-
-func (g *loadGuard) skip() bool {
-	if g.left == 0 {
-		return false
-	}
-	g.left--
-	return true
-}
-
-// add records the time of one hop and reports whether a pause starts.
-func (g *loadGuard) add(d time.Duration) bool {
-	g.avg += (d - g.avg) / 50
-	if g.avg < g.limit {
-		return false
-	}
-	g.avg = 0
-	g.left = int(g.pause / hopDur)
-	g.pauses++
-	return true
 }

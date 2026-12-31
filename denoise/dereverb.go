@@ -18,6 +18,20 @@ const (
 	wpeMaxCov = 1e4   // restart the estimate when it stops being reliable
 )
 
+// reverbStage runs dereverb on 8 kHz audio. Its output is one hop late.
+type reverbStage struct {
+	frames
+	d *dereverb
+}
+
+func newReverbStage() *reverbStage { return &reverbStage{d: newDereverb()} }
+
+func (r *reverbStage) hop(dst, src []float32) {
+	r.push(src)
+	r.d.process(&r.spec)
+	r.pop(dst)
+}
+
 type dereverb struct {
 	bins [bins]wpeBin
 	past [wpeTaps + wpeDelay][bins]complex128 // ring of input spectra

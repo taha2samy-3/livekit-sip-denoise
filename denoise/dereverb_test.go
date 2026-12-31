@@ -36,18 +36,10 @@ func room(x []float32, rt60 float64) (early, full []float32) {
 
 func passDereverb(t testing.TB, x []float32) []float32 {
 	t.Helper()
-	s := newStream(nil, 0)
-	d := newDereverb()
+	r := newReverbStage()
 	out := make([]float32, len(x)/hopLen*hopLen)
 	for i := 0; i+hopLen <= len(x); i += hopLen {
-		copy(s.in[:hopLen], s.in[hopLen:])
-		copy(s.in[hopLen:], x[i:i+hopLen])
-		s.analyse()
-		d.process(&s.spec)
-		s.synthesise()
-		copy(out[i:], s.ola[:hopLen])
-		copy(s.ola[:hopLen], s.ola[hopLen:])
-		clear(s.ola[hopLen:])
+		r.hop(out[i:], x[i:])
 	}
 	return out
 }

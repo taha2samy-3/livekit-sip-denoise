@@ -98,6 +98,7 @@ func run(t testing.TB, s *stream, x []float32, bypass bool) []float32 {
 func testFilter(t testing.TB) *Filter {
 	t.Helper()
 	cfg, _ := ConfigFromEnv()
+	cfg.Mode = ModeFull
 	if _, err := os.Stat(cfg.ModelPath); err != nil {
 		t.Skip("no model: set SIP_DENOISE_MODEL and SIP_DENOISE_ONNXRUNTIME")
 	}

@@ -16,14 +16,33 @@ func init() {
 	}
 }
 
-// stream cleans 8 kHz audio one hop (10 ms) at a time with overlapping windows.
+// frames cuts audio into overlapping windows and puts it back together, one hop late.
+type frames struct {
+	in   [winLen]float32
+	ola  [winLen]float32
+	spec [2 * bins]float32
+}
+
+// push takes hopLen samples and computes the spectrum of the current window.
+func (s *frames) push(src []float32) {
+	copy(s.in[:hopLen], s.in[hopLen:])
+	copy(s.in[hopLen:], src[:hopLen])
+	s.analyse()
+}
+
+// pop turns the spectrum back into hopLen samples.
+func (s *frames) pop(dst []float32) {
+	s.synthesise()
+	copy(dst[:hopLen], s.ola[:hopLen])
+	copy(s.ola[:hopLen], s.ola[hopLen:])
+	clear(s.ola[hopLen:])
+}
+
+// stream cleans 8 kHz audio with the large model, one hop (10 ms) at a time.
 type stream struct {
-	net   *network  // nil passes audio through with the same delay
-	rev   *dereverb // nil leaves room reverb to the model
-	dry   float32   // share of the original signal kept by the attenuation limit
-	in    [winLen]float32
-	ola   [winLen]float32
-	spec  [2 * bins]float32
+	frames
+	net   *network                              // nil passes audio through with the same delay
+	dry   float32                               // share of the original signal kept by the attenuation limit
 	delay [modelDelayHops + 1][2 * bins]float32 // past input spectra, aligned with the model output
 	pos   int
 }
@@ -32,28 +51,19 @@ type stream struct {
 const modelDelayHops = 4
 
 func newStream(net *network, attnLimitDB float64) *stream {
-	s := &stream{net: net}
-	if attnLimitDB > 0 {
-		s.dry = float32(math.Pow(10, -attnLimitDB/20))
-	}
-	return s
+	return &stream{net: net, dry: dryShare(attnLimitDB)}
 }
 
 // hop consumes hopLen samples and writes hopLen cleaned samples to dst.
 // With bypass the model is skipped but the delay stays the same.
 func (s *stream) hop(dst, src []float32, bypass bool) error {
-	copy(s.in[:hopLen], s.in[hopLen:])
-	copy(s.in[hopLen:], src[:hopLen])
-	s.analyse()
+	s.push(src)
 
 	s.delay[s.pos] = s.spec
 	s.pos = (s.pos + 1) % len(s.delay)
 	past := &s.delay[s.pos]
 
 	var err error
-	if s.rev != nil && !bypass {
-		s.rev.process(&s.spec)
-	}
 	if s.net != nil && !bypass {
 		err = s.net.run(s.spec[:])
 	}
@@ -66,15 +76,12 @@ func (s *stream) hop(dst, src []float32, bypass bool) error {
 		}
 	}
 
-	s.synthesise()
-	copy(dst[:hopLen], s.ola[:hopLen])
-	copy(s.ola[:hopLen], s.ola[hopLen:])
-	clear(s.ola[hopLen:])
+	s.pop(dst)
 	return err
 }
 
 // analyse is a plain DFT: at 160 points it costs far less than the model does.
-func (s *stream) analyse() {
+func (s *frames) analyse() {
 	var w [winLen]float32
 	for i := range w {
 		w[i] = s.in[i] * window[i]
@@ -93,7 +100,7 @@ func (s *stream) analyse() {
 	}
 }
 
-func (s *stream) synthesise() {
+func (s *frames) synthesise() {
 	for i := range winLen {
 		sum := s.spec[0]
 		if i%2 == 0 {
