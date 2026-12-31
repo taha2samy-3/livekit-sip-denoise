@@ -18,12 +18,14 @@ type Config struct {
 	Enabled bool
 	// AttnLimitDB caps how far noise is lowered. Zero means no cap.
 	AttnLimitDB float64
+	// Dereverb takes room reverb out before the noise model runs.
+	Dereverb    bool
 	ModelPath   string
 	LibraryPath string
 }
 
-// ConfigFromEnv reads SIP_DENOISE, SIP_DENOISE_ATTN_LIMIT_DB, SIP_DENOISE_MODEL and
-// SIP_DENOISE_ONNXRUNTIME.
+// ConfigFromEnv reads SIP_DENOISE, SIP_DEREVERB, SIP_DENOISE_ATTN_LIMIT_DB, SIP_DENOISE_MODEL
+// and SIP_DENOISE_ONNXRUNTIME.
 func ConfigFromEnv() Config {
 	c := Config{
 		Enabled:     true,
@@ -32,6 +34,9 @@ func ConfigFromEnv() Config {
 	}
 	if v, err := strconv.ParseBool(os.Getenv("SIP_DENOISE")); err == nil {
 		c.Enabled = v
+	}
+	if v, err := strconv.ParseBool(os.Getenv("SIP_DEREVERB")); err == nil {
+		c.Dereverb = v
 	}
 	if v, err := strconv.ParseFloat(os.Getenv("SIP_DENOISE_ATTN_LIMIT_DB"), 64); err == nil && v > 0 && !math.IsInf(v, 0) {
 		c.AttnLimitDB = v

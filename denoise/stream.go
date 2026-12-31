@@ -18,8 +18,9 @@ func init() {
 
 // stream cleans 8 kHz audio one hop (10 ms) at a time with overlapping windows.
 type stream struct {
-	net   *network // nil passes audio through with the same delay
-	dry   float32  // share of the original signal kept by the attenuation limit
+	net   *network  // nil passes audio through with the same delay
+	rev   *dereverb // nil leaves room reverb to the model
+	dry   float32   // share of the original signal kept by the attenuation limit
 	in    [winLen]float32
 	ola   [winLen]float32
 	spec  [2 * bins]float32
@@ -50,6 +51,9 @@ func (s *stream) hop(dst, src []float32, bypass bool) error {
 	past := &s.delay[s.pos]
 
 	var err error
+	if s.rev != nil && !bypass {
+		s.rev.process(&s.spec)
+	}
 	if s.net != nil && !bypass {
 		err = s.net.run(s.spec[:])
 	}

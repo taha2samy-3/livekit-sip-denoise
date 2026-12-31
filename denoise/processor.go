@@ -40,7 +40,8 @@ func Start(log logger.Logger) *Filter {
 	case f == nil:
 		log.Infow("noise filter is off")
 	default:
-		log.Infow("noise filter is on", "model", f.cfg.ModelPath, "attnLimitDB", f.cfg.AttnLimitDB)
+		log.Infow("noise filter is on", "model", f.cfg.ModelPath, "attnLimitDB", f.cfg.AttnLimitDB,
+			"dereverb", f.cfg.Dereverb)
 	}
 	return f
 }
@@ -70,9 +71,13 @@ func (f *Filter) newWriter(w msdk.PCM16Writer, log logger.Logger) (*writer, erro
 		return nil, err
 	}
 	factor := rate / modelRate
+	s := newStream(net, f.cfg.AttnLimitDB)
+	if f.cfg.Dereverb {
+		s.rev = newDereverb()
+	}
 	return &writer{
 		w: w, log: log, net: net, block: hopLen * factor,
-		s: newStream(net, f.cfg.AttnLimitDB), down: newDecimator(factor), up: newInterpolator(factor),
+		s: s, down: newDecimator(factor), up: newInterpolator(factor),
 		wide: make([]float32, hopLen*factor),
 	}, nil
 }
